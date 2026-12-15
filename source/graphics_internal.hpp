@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include <vulkan/vulkan_core.h>
@@ -30,6 +31,16 @@ struct FrameData {
 	VkCommandBuffer command_buffer;
 };
 
+struct MeshBuffers {
+    VkBuffer vertex_buffer = VK_NULL_HANDLE;
+    VmaAllocation vertex_allocation = VK_NULL_HANDLE;
+
+    VkBuffer index_buffer = VK_NULL_HANDLE;
+    VmaAllocation index_allocation = VK_NULL_HANDLE;
+
+    uint32_t index_count = 0;
+};
+
 extern Context context;
 
 bool initialize(GLFWwindow* const window);
@@ -39,5 +50,15 @@ void resize(uint32_t width, uint32_t height);
 
 FrameData prepare();
 void submitAndPresent();
+
+bool createMeshBuffers(
+    const void* vertices,
+    VkDeviceSize vertex_size,
+    const uint32_t* indices,
+    uint32_t index_count,
+    MeshBuffers& mesh
+);
+
+void destroyMeshBuffers(MeshBuffers& mesh);
 
 } // namespace graphics::internal

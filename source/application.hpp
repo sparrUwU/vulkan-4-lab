@@ -1,6 +1,8 @@
 #pragma once
 
 #include "graphics_internal.hpp"
+#include <vulkan/vulkan.h>
+#include <cstddef>
 
 namespace application {
 

@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <vector>
+#include <cstring>
 
 #include <vulkan/vulkan.h>
 
@@ -57,6 +58,45 @@ VkRenderPass vk_imgui_render_pass;
 std::vector<VkFramebuffer> vk_imgui_framebuffers;
 VkCommandPool vk_imgui_command_pool;
 VkCommandBuffer vk_imgui_command_buffer;
+
+bool createHostBuffer(
+    VkDeviceSize size,
+    VkBufferUsageFlags usage,
+    const void* data,
+    VkBuffer& buffer,
+    VmaAllocation& allocation
+) {
+    VkBufferCreateInfo buffer_info{};
+    buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer_info.size = size;
+    buffer_info.usage = usage;
+    buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    VmaAllocationCreateInfo allocation_info{};
+    allocation_info.usage = VMA_MEMORY_USAGE_AUTO;
+    allocation_info.flags =
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+        VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+    VmaAllocationInfo result_info{};
+
+    if (vmaCreateBuffer(
+        context.allocator,
+        &buffer_info,
+        &allocation_info,
+        &buffer,
+        &allocation,
+        &result_info
+    ) != VK_SUCCESS) {
+        return false;
+    }
+
+    std::memcpy(result_info.pMappedData, data, static_cast<size_t>(size));
+
+    vmaFlushAllocation(context.allocator, allocation, 0, size);
+
+    return true;
+}
 
 VkFormat selectDepthFormat(VkPhysicalDevice physical_device) {
 	// Prefer the original format and preserve stencil support in the fallback.
@@ -255,11 +295,17 @@ bool rebuildSwapchain(uint32_t width, uint32_t height) {
 					   .use_default_image_usage_flags()
 					   .set_old_swapchain(vk_swapchain)
 					   .build();
-	if (!sb_result) {
-		std::cerr << sb_result.error().message() << '\n';
-	}
+	
+    if (!sb_result) {
+        std::cerr
+            << "Failed to rebuild swapchain: "
+            << sb_result.error().message()
+            << '\n';
 
-	auto vkb_swapchain = sb_result.value();
+        return false;
+    }
+
+    auto vkb_swapchain = sb_result.value();
 
 	for (size_t i = 0, n = vk_swapchain_image_views.size(); i < n; ++i) {
 		vkDestroyFramebuffer(context.device, vk_imgui_framebuffers[i], nullptr);
@@ -385,6 +431,74 @@ bool rebuildSwapchain(uint32_t width, uint32_t height) {
 } // namespace
 
 Context context;
+
+bool createMeshBuffers(
+    const void* vertices,
+    VkDeviceSize vertex_size,
+    const uint32_t* indices,
+    uint32_t index_count,
+    MeshBuffers& mesh
+) {
+    if (!vertices || !indices || vertex_size == 0 || index_count == 0) {
+        return false;
+    }
+
+    mesh = {};
+
+    if (!createHostBuffer(
+        vertex_size,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        vertices,
+        mesh.vertex_buffer,
+        mesh.vertex_allocation
+    )) {
+        return false;
+    }
+
+    const VkDeviceSize index_size =
+        sizeof(uint32_t) * index_count;
+
+    if (!createHostBuffer(
+        index_size,
+        VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        indices,
+        mesh.index_buffer,
+        mesh.index_allocation
+    )) {
+        vmaDestroyBuffer(
+            context.allocator,
+            mesh.vertex_buffer,
+            mesh.vertex_allocation
+        );
+
+        mesh = {};
+        return false;
+    }
+
+    mesh.index_count = index_count;
+
+    return true;
+}
+
+void destroyMeshBuffers(MeshBuffers& mesh) {
+    if (mesh.vertex_buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(
+            context.allocator,
+            mesh.vertex_buffer,
+            mesh.vertex_allocation
+        );
+    }
+
+    if (mesh.index_buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(
+            context.allocator,
+            mesh.index_buffer,
+            mesh.index_allocation
+        );
+    }
+
+    mesh = {};
+}
 
 bool initialize(GLFWwindow* const window) {
 	vkb::InstanceBuilder ib;
@@ -668,7 +782,7 @@ bool initialize(GLFWwindow* const window) {
 }
 
 void shutdown() {
-	vkQueueWaitIdle(context.graphics_queue);
+	vkDeviceWaitIdle(context.device);
 
 	ImGui_ImplVulkan_Shutdown();
 
@@ -755,9 +869,9 @@ void submitAndPresent() {
 
 	const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 	const VkCommandBuffer command_buffers[] = {
-		vk_command_buffer,
-		vk_imgui_command_buffer,
-	};
+        vk_command_buffer,
+        vk_imgui_command_buffer
+    };
 
 	const VkSubmitInfo submit = {
 		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -783,12 +897,16 @@ void submitAndPresent() {
 
 	VkResult result = vkQueuePresentKHR(context.graphics_queue, &present);
 	if (result == VK_ERROR_OUT_OF_DATE_KHR ||
-	    result == VK_SUBOPTIMAL_KHR ||
-	    vk_swapchain_resize_require) {
-		rebuildSwapchain(vk_swapchain_resize_width, vk_swapchain_resize_height);
-	} else if (result != VK_SUCCESS) {
-		std::cerr << "Failed to present Vulkan swapchain image\n";
-	}
+        result == VK_SUBOPTIMAL_KHR ||
+        vk_swapchain_resize_require) {
+        rebuildSwapchain(
+            vk_swapchain_resize_width,
+            vk_swapchain_resize_height
+        );
+    }
+    else if (result != VK_SUCCESS) {
+        std::cerr << "Failed to present Vulkan swapchain image\n";
+    }
 }
 
 } // namespace graphics::internal
