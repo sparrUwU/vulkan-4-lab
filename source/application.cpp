@@ -11,16 +11,52 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
-
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
 #include "cylinder.hpp"
 
 namespace application {
 
 namespace {
-    struct PushConstants {
+    struct alignas(16) ModelData {
         glm::mat4 mvp;
         glm::mat4 model;
     };
+
+    struct TextureData {
+        int width = 0;
+        int height = 0;
+        std::vector<unsigned char> pixels;
+    };
+
+    TextureData loadTexture(const std::string& path) {
+        TextureData texture;
+
+        int channels = 0;
+        stbi_uc* data = stbi_load(
+            path.c_str(),
+            &texture.width,
+            &texture.height,
+            &channels,
+            STBI_rgb_alpha
+        );
+
+        if (!data) {
+            throw std::runtime_error(
+                "Failed to load texture: " + path
+            );
+        }
+
+        size_t imageSize =
+            static_cast<size_t>(texture.width) *
+            texture.height * 4;
+
+        texture.pixels.assign(data, data + imageSize);
+
+        stbi_image_free(data);
+
+        return texture;
+    }
 
     struct alignas(16) SceneData {
         glm::vec4 lightDirection;
@@ -33,6 +69,7 @@ namespace {
     };
 
     graphics::internal::MeshBuffers cylinder_buffers;
+    graphics::internal::Texture cylinder_texture;
 
     VkPipeline cylinder_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout cylinder_pipeline_layout = VK_NULL_HANDLE;
@@ -41,6 +78,13 @@ namespace {
     VkDescriptorSetLayout scene_descriptor_set_layout = VK_NULL_HANDLE;
     VkBuffer scene_uniform_buffer = VK_NULL_HANDLE;
     VmaAllocation scene_uniform_allocation = VK_NULL_HANDLE;
+    VkBuffer model_uniform_buffer = VK_NULL_HANDLE;
+    VmaAllocation model_uniform_allocation = VK_NULL_HANDLE;
+    void* model_uniform_mapped_data = nullptr;
+
+    VkDeviceSize model_uniform_stride = 0;
+
+    constexpr uint32_t MAX_MODELS = 100;
     VkDescriptorPool scene_descriptor_pool = VK_NULL_HANDLE;
     VkDescriptorSet scene_descriptor_set = VK_NULL_HANDLE;
 
@@ -64,19 +108,32 @@ namespace {
 
     int projection_type = 0;
 
+
     bool createSceneDescriptorSetLayout() {
-        VkDescriptorSetLayoutBinding binding{};
-        binding.binding = 0;
-        binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        binding.descriptorCount = 1;
-        binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        binding.pImmutableSamplers = nullptr;
+        VkDescriptorSetLayoutBinding bindings[3]{};
+
+        bindings[0].binding = 0;
+        bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        bindings[0].descriptorCount = 1;
+        bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+        bindings[1].binding = 1;
+        bindings[1].descriptorType =
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[1].descriptorCount = 1;
+        bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+        bindings[2].binding = 2;
+        bindings[2].descriptorType =
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        bindings[2].descriptorCount = 1;
+        bindings[2].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
         VkDescriptorSetLayoutCreateInfo layout_info{};
         layout_info.sType =
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        layout_info.bindingCount = 1;
-        layout_info.pBindings = &binding;
+        layout_info.bindingCount = 3;
+        layout_info.pBindings = bindings;
 
         if (vkCreateDescriptorSetLayout(
                 graphics::internal::context.device,
@@ -130,11 +187,6 @@ namespace {
     }
 
     bool createCylinderPipelineLayout() {
-        VkPushConstantRange push_constant_range{};
-        push_constant_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-        push_constant_range.offset = 0;
-        push_constant_range.size = sizeof(PushConstants);
-
         VkPipelineLayoutCreateInfo layout_info{};
         layout_info.sType =
             VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -142,8 +194,8 @@ namespace {
         layout_info.setLayoutCount = 1;
         layout_info.pSetLayouts = &scene_descriptor_set_layout;
 
-        layout_info.pushConstantRangeCount = 1;
-        layout_info.pPushConstantRanges = &push_constant_range;
+        layout_info.pushConstantRangeCount = 0;
+        layout_info.pPushConstantRanges = nullptr;
 
         if (vkCreatePipelineLayout(
                 graphics::internal::context.device,
@@ -161,7 +213,7 @@ namespace {
     void getVertexInputInfo(
         VkPipelineVertexInputStateCreateInfo& vertex_input,
         VkVertexInputBindingDescription& binding,
-        VkVertexInputAttributeDescription attributes[2]
+        VkVertexInputAttributeDescription attributes[3]
     ) {
         binding.binding = 0;
         binding.stride = sizeof(Vertex);
@@ -177,12 +229,17 @@ namespace {
         attributes[1].format = VK_FORMAT_R32G32B32_SFLOAT;
         attributes[1].offset = offsetof(Vertex, normal);
 
+        attributes[2].binding = 0;
+        attributes[2].location = 2;
+        attributes[2].format = VK_FORMAT_R32G32_SFLOAT;
+        attributes[2].offset = offsetof(Vertex, uv);
+
         vertex_input = {};
         vertex_input.sType =
             VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
         vertex_input.vertexBindingDescriptionCount = 1;
         vertex_input.pVertexBindingDescriptions = &binding;
-        vertex_input.vertexAttributeDescriptionCount = 2;
+        vertex_input.vertexAttributeDescriptionCount = 3;
         vertex_input.pVertexAttributeDescriptions = attributes;
     }
 
@@ -296,7 +353,7 @@ namespace {
         // Vertex input
         VkPipelineVertexInputStateCreateInfo vertex_input{};
         VkVertexInputBindingDescription binding{};
-        VkVertexInputAttributeDescription attributes[2]{};
+        VkVertexInputAttributeDescription attributes[3]{};
 
         getVertexInputInfo(vertex_input, binding, attributes);
 
@@ -404,15 +461,74 @@ namespace {
         return true;
     }
 
+    bool createModelUniformBuffer() {
+        auto& context = graphics::internal::context;
+
+        // Получаем ограничения физического устройства
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(
+            context.physical_device,
+            &properties
+        );
+
+        VkDeviceSize alignment =
+            properties.limits.minUniformBufferOffsetAlignment;
+
+        if (alignment == 0) {
+            alignment = 1;
+        }
+
+        // Выравниваем размер одной структуры
+        model_uniform_stride =
+            (sizeof(ModelData) + alignment - 1) / alignment * alignment;
+
+        VkBufferCreateInfo buffer_info{};
+        buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        buffer_info.size = model_uniform_stride * MAX_MODELS;
+        buffer_info.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+        VmaAllocationCreateInfo allocation_info{};
+        allocation_info.usage = VMA_MEMORY_USAGE_AUTO;
+        allocation_info.flags =
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+            VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+        VmaAllocationInfo result_info{};
+
+        if (vmaCreateBuffer(
+                context.allocator,
+                &buffer_info,
+                &allocation_info,
+                &model_uniform_buffer,
+                &model_uniform_allocation,
+                &result_info
+            ) != VK_SUCCESS) {
+            std::cerr << "Failed to create model uniform buffer\n";
+            return false;
+        }
+
+        model_uniform_mapped_data = result_info.pMappedData;
+
+        return true;
+    }
+
     bool createSceneDescriptorPool() {
-        VkDescriptorPoolSize pool_size{};
-        pool_size.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        pool_size.descriptorCount = 1;
+        VkDescriptorPoolSize pool_sizes[3]{};
+
+        pool_sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        pool_sizes[0].descriptorCount = 1;
+
+        pool_sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        pool_sizes[1].descriptorCount = 1;
+
+        pool_sizes[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        pool_sizes[2].descriptorCount = 1;
 
         VkDescriptorPoolCreateInfo pool_info{};
         pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        pool_info.poolSizeCount = 1;
-        pool_info.pPoolSizes = &pool_size;
+        pool_info.poolSizeCount = 3;
+        pool_info.pPoolSizes = pool_sizes;
         pool_info.maxSets = 1;
 
         if (vkCreateDescriptorPool(
@@ -444,24 +560,54 @@ namespace {
             return false;
         }
 
-        VkDescriptorBufferInfo buffer_info{};
-        buffer_info.buffer = scene_uniform_buffer;
-        buffer_info.offset = 0;
-        buffer_info.range = sizeof(SceneData);
+        // Binding 0: данные освещения
+        VkDescriptorBufferInfo scene_buffer_info{};
+        scene_buffer_info.buffer = scene_uniform_buffer;
+        scene_buffer_info.offset = 0;
+        scene_buffer_info.range = sizeof(SceneData);
 
-        VkWriteDescriptorSet descriptor_write{};
-        descriptor_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descriptor_write.dstSet = scene_descriptor_set;
-        descriptor_write.dstBinding = 0;
-        descriptor_write.dstArrayElement = 0;
-        descriptor_write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        descriptor_write.descriptorCount = 1;
-        descriptor_write.pBufferInfo = &buffer_info;
+        // Binding 1: текстура
+        VkDescriptorImageInfo image_info{};
+        image_info.sampler = cylinder_texture.sampler;
+        image_info.imageView = cylinder_texture.image_view;
+        image_info.imageLayout =
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        // Binding 2: динамический буфер моделей
+        VkDescriptorBufferInfo model_buffer_info{};
+        model_buffer_info.buffer = model_uniform_buffer;
+        model_buffer_info.offset = 0;
+        model_buffer_info.range = sizeof(ModelData);
+
+        VkWriteDescriptorSet writes[3]{};
+
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = scene_descriptor_set;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[0].pBufferInfo = &scene_buffer_info;
+
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = scene_descriptor_set;
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType =
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[1].pImageInfo = &image_info;
+
+        writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[2].dstSet = scene_descriptor_set;
+        writes[2].dstBinding = 2;
+        writes[2].descriptorCount = 1;
+        writes[2].descriptorType =
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        writes[2].pBufferInfo = &model_buffer_info;
 
         vkUpdateDescriptorSets(
             graphics::internal::context.device,
-            1,
-            &descriptor_write,
+            3,
+            writes,
             0,
             nullptr
         );
@@ -524,6 +670,23 @@ bool initialize() {
         return false;
     }
 
+    TextureData texture = loadTexture("textures/texture.jpg");
+
+    if (!graphics::internal::createTexture(
+        texture.pixels.data(),
+        static_cast<uint32_t>(texture.width),
+        static_cast<uint32_t>(texture.height),
+        cylinder_texture
+    )) {
+        throw std::runtime_error("Failed to create Vulkan texture");
+    }
+
+    std::cout << "Vulkan texture created" << std::endl;
+
+    std::cout << "Texture loaded: "
+            << texture.width << "x"
+            << texture.height << std::endl;
+
     std::cout << "Cylinder uploaded to GPU\n";
 
     const auto vertex_code = readShaderFile("shaders/cylinder.vert.spv");
@@ -544,6 +707,10 @@ bool initialize() {
     }
 
     if (!createSceneUniformBuffer()) {
+        return false;
+    }
+
+    if (!createModelUniformBuffer()) {
         return false;
     }
 
@@ -578,6 +745,7 @@ void shutdown() {
     vkDeviceWaitIdle(context.device);
 
     graphics::internal::destroyMeshBuffers(cylinder_buffers);
+    graphics::internal::destroyTexture(cylinder_texture);
 
     if (vertex_shader != VK_NULL_HANDLE) {
         vkDestroyShaderModule(context.device, vertex_shader, nullptr);
@@ -638,6 +806,18 @@ void shutdown() {
         scene_uniform_mapped_data = nullptr;
     }
 
+    if (model_uniform_buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(
+            context.allocator,
+            model_uniform_buffer,
+            model_uniform_allocation
+        );
+
+        model_uniform_buffer = VK_NULL_HANDLE;
+        model_uniform_allocation = VK_NULL_HANDLE;
+        model_uniform_mapped_data = nullptr;
+        model_uniform_stride = 0;
+    }
 }
 
 void update([[maybe_unused]] double time) {
@@ -845,17 +1025,6 @@ void render(const graphics::internal::FrameData& fd) {
         cylinder_pipeline
     );
 
-    vkCmdBindDescriptorSets(
-        fd.command_buffer,
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        cylinder_pipeline_layout,
-        0,
-        1,
-        &scene_descriptor_set,
-        0,
-        nullptr
-    );
-
     VkDeviceSize offset = 0;
     
     vkCmdBindVertexBuffers(
@@ -937,18 +1106,41 @@ void render(const graphics::internal::FrameData& fd) {
 
     projection[1][1] *= -1.0f;
 
-    PushConstants push_constants{};
+    // Данные текущей модели
+    ModelData model_data{};
+    model_data.mvp = projection * view * model;
+    model_data.model = model;
 
-    push_constants.mvp = projection * view * model;
-    push_constants.model = model;
+    // Записываем данные в динамический uniform buffer.
+    // Нулевой offset соответствует первой модели.
+    const VkDeviceSize model_offset = 0;
 
-    vkCmdPushConstants(
+    std::memcpy(
+        static_cast<char*>(model_uniform_mapped_data) + model_offset,
+        &model_data,
+        sizeof(ModelData)
+    );
+
+    vmaFlushAllocation(
+        graphics::internal::context.allocator,
+        model_uniform_allocation,
+        model_offset,
+        sizeof(ModelData)
+    );
+
+    // Dynamic offset должен быть кратен выравниванию.
+    const uint32_t dynamic_offset =
+        static_cast<uint32_t>(model_offset);
+
+    vkCmdBindDescriptorSets(
         fd.command_buffer,
+        VK_PIPELINE_BIND_POINT_GRAPHICS,
         cylinder_pipeline_layout,
-        VK_SHADER_STAGE_VERTEX_BIT,
         0,
-        sizeof(PushConstants),
-        &push_constants
+        1,
+        &scene_descriptor_set,
+        1,
+        &dynamic_offset
     );
 
     vkCmdDrawIndexed(

@@ -98,6 +98,317 @@ bool createHostBuffer(
     return true;
 }
 
+bool createDeviceBuffer(
+    VkDeviceSize size,
+    VkBufferUsageFlags usage,
+    VkBuffer& buffer,
+    VmaAllocation& allocation
+) {
+    VkBufferCreateInfo buffer_info{};
+    buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer_info.size = size;
+    buffer_info.usage = usage;
+    buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    VmaAllocationCreateInfo allocation_info{};
+    allocation_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+    return vmaCreateBuffer(
+        context.allocator,
+        &buffer_info,
+        &allocation_info,
+        &buffer,
+        &allocation,
+        nullptr
+    ) == VK_SUCCESS;
+}
+
+bool copyBuffer(
+    VkBuffer source,
+    VkBuffer destination,
+    VkDeviceSize size
+) {
+    VkCommandBufferAllocateInfo alloc_info{};
+    alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    alloc_info.commandPool = vk_command_pool;
+    alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc_info.commandBufferCount = 1;
+
+    VkCommandBuffer command_buffer;
+
+    if (vkAllocateCommandBuffers(
+        context.device,
+        &alloc_info,
+        &command_buffer
+    ) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkCommandBufferBeginInfo begin_info{};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+    if (vkBeginCommandBuffer(command_buffer, &begin_info) != VK_SUCCESS) {
+        vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+        return false;
+    }
+
+    VkBufferCopy copy_region{};
+    copy_region.size = size;
+
+    vkCmdCopyBuffer(command_buffer, source, destination, 1, &copy_region);
+
+    if (vkEndCommandBuffer(command_buffer) != VK_SUCCESS) {
+        vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+        return false;
+    }
+
+    VkSubmitInfo submit_info{};
+    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit_info.commandBufferCount = 1;
+    submit_info.pCommandBuffers = &command_buffer;
+
+    VkResult result = vkQueueSubmit(
+        context.graphics_queue,
+        1,
+        &submit_info,
+        VK_NULL_HANDLE
+    );
+
+    if (result == VK_SUCCESS) {
+        result = vkQueueWaitIdle(context.graphics_queue);
+    }
+
+    vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+
+    return result == VK_SUCCESS;
+}
+
+bool copyBufferToImage(
+    VkBuffer buffer,
+    VkImage image,
+    uint32_t width,
+    uint32_t height
+) {
+    VkCommandBufferAllocateInfo alloc_info{};
+    alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    alloc_info.commandPool = vk_command_pool;
+    alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc_info.commandBufferCount = 1;
+
+    VkCommandBuffer command_buffer;
+
+    if (vkAllocateCommandBuffers(
+        context.device,
+        &alloc_info,
+        &command_buffer
+    ) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkCommandBufferBeginInfo begin_info{};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+    if (vkBeginCommandBuffer(command_buffer, &begin_info) != VK_SUCCESS) {
+        vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+        return false;
+    }
+
+    VkBufferImageCopy region{};
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.mipLevel = 0;
+    region.imageSubresource.baseArrayLayer = 0;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent = { width, height, 1 };
+
+    vkCmdCopyBufferToImage(
+        command_buffer,
+        buffer,
+        image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &region
+    );
+
+    if (vkEndCommandBuffer(command_buffer) != VK_SUCCESS) {
+        vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+        return false;
+    }
+
+    VkSubmitInfo submit_info{};
+    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit_info.commandBufferCount = 1;
+    submit_info.pCommandBuffers = &command_buffer;
+
+    VkResult result = vkQueueSubmit(
+        context.graphics_queue,
+        1,
+        &submit_info,
+        VK_NULL_HANDLE
+    );
+
+    if (result == VK_SUCCESS) {
+        result = vkQueueWaitIdle(context.graphics_queue);
+    }
+
+    vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+
+    return result == VK_SUCCESS;
+}
+
+bool transitionImageLayout(
+    VkImage image,
+    VkImageLayout old_layout,
+    VkImageLayout new_layout
+) {
+    VkCommandBufferAllocateInfo alloc_info{};
+    alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    alloc_info.commandPool = vk_command_pool;
+    alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc_info.commandBufferCount = 1;
+
+    VkCommandBuffer command_buffer;
+
+    if (vkAllocateCommandBuffers(
+        context.device, &alloc_info, &command_buffer
+    ) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkCommandBufferBeginInfo begin_info{};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+    if (vkBeginCommandBuffer(command_buffer, &begin_info) != VK_SUCCESS) {
+        vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+        return false;
+    }
+
+    VkImageMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = old_layout;
+    barrier.newLayout = new_layout;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount = 1;
+
+    VkPipelineStageFlags source_stage;
+    VkPipelineStageFlags destination_stage;
+
+    if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED &&
+        new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+
+        barrier.srcAccessMask = 0;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+
+        source_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        destination_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+
+    } else if (
+        old_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL &&
+        new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    ) {
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+        source_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        destination_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+
+    } else {
+        vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+        return false;
+    }
+
+    vkCmdPipelineBarrier(
+        command_buffer,
+        source_stage,
+        destination_stage,
+        0,
+        0, nullptr,
+        0, nullptr,
+        1, &barrier
+    );
+
+    VkResult result = vkEndCommandBuffer(command_buffer);
+
+    if (result == VK_SUCCESS) {
+        VkSubmitInfo submit_info{};
+        submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit_info.commandBufferCount = 1;
+        submit_info.pCommandBuffers = &command_buffer;
+
+        result = vkQueueSubmit(
+            context.graphics_queue, 1, &submit_info, VK_NULL_HANDLE
+        );
+
+        if (result == VK_SUCCESS) {
+            result = vkQueueWaitIdle(context.graphics_queue);
+        }
+    }
+
+    vkFreeCommandBuffers(context.device, vk_command_pool, 1, &command_buffer);
+
+    return result == VK_SUCCESS;
+}
+
+bool uploadBuffer(
+    const void* data,
+    VkDeviceSize size,
+    VkBufferUsageFlags usage,
+    VkBuffer& buffer,
+    VmaAllocation& allocation
+) {
+    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    VmaAllocation staging_allocation = VK_NULL_HANDLE;
+
+    if (!createHostBuffer(
+        size,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        data,
+        staging_buffer,
+        staging_allocation
+    )) {
+        return false;
+    }
+
+    if (!createDeviceBuffer(
+        size,
+        usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        buffer,
+        allocation
+    )) {
+        vmaDestroyBuffer(
+            context.allocator,
+            staging_buffer,
+            staging_allocation
+        );
+        return false;
+    }
+
+    bool success = copyBuffer(staging_buffer, buffer, size);
+
+    vmaDestroyBuffer(
+        context.allocator,
+        staging_buffer,
+        staging_allocation
+    );
+
+    if (!success) {
+        vmaDestroyBuffer(context.allocator, buffer, allocation);
+        buffer = VK_NULL_HANDLE;
+        allocation = VK_NULL_HANDLE;
+        return false;
+    }
+
+    return true;
+}
+
 VkFormat selectDepthFormat(VkPhysicalDevice physical_device) {
 	// Prefer the original format and preserve stencil support in the fallback.
 	const VkFormat candidates[] = {
@@ -445,33 +756,26 @@ bool createMeshBuffers(
 
     mesh = {};
 
-    if (!createHostBuffer(
+    if (!uploadBuffer(
+        vertices,
         vertex_size,
         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-        vertices,
         mesh.vertex_buffer,
         mesh.vertex_allocation
     )) {
         return false;
     }
 
-    const VkDeviceSize index_size =
-        sizeof(uint32_t) * index_count;
+    const VkDeviceSize index_size = sizeof(uint32_t) * index_count;
 
-    if (!createHostBuffer(
+    if (!uploadBuffer(
+        indices,
         index_size,
         VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-        indices,
         mesh.index_buffer,
         mesh.index_allocation
     )) {
-        vmaDestroyBuffer(
-            context.allocator,
-            mesh.vertex_buffer,
-            mesh.vertex_allocation
-        );
-
-        mesh = {};
+        destroyMeshBuffers(mesh);
         return false;
     }
 
@@ -498,6 +802,179 @@ void destroyMeshBuffers(MeshBuffers& mesh) {
     }
 
     mesh = {};
+}
+
+bool createTexture(
+    const unsigned char* pixels,
+    uint32_t width,
+    uint32_t height,
+    Texture& texture
+) {
+    if (!pixels || width == 0 || height == 0) {
+        return false;
+    }
+
+    texture = {};
+
+    const VkDeviceSize image_size =
+        static_cast<VkDeviceSize>(width) * height * 4;
+
+    // Staging buffer
+    VkBuffer staging_buffer = VK_NULL_HANDLE;
+    VmaAllocation staging_allocation = VK_NULL_HANDLE;
+
+    if (!createHostBuffer(
+        image_size,
+        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        pixels,
+        staging_buffer,
+        staging_allocation
+    )) {
+        return false;
+    }
+
+    // Vulkan image
+    VkImageCreateInfo image_info{};
+    image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    image_info.extent = { width, height, 1 };
+    image_info.mipLevels = 1;
+    image_info.arrayLayers = 1;
+    image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+    image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_info.usage =
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+        VK_IMAGE_USAGE_SAMPLED_BIT;
+    image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    VmaAllocationCreateInfo allocation_info{};
+    allocation_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+    if (vmaCreateImage(
+        context.allocator,
+        &image_info,
+        &allocation_info,
+        &texture.image,
+        &texture.allocation,
+        nullptr
+    ) != VK_SUCCESS) {
+        vmaDestroyBuffer(context.allocator, staging_buffer, staging_allocation);
+        return false;
+    }
+
+    // Image layout transitions and pixel upload
+    bool success =
+        transitionImageLayout(
+            texture.image,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+        ) &&
+        copyBufferToImage(
+            staging_buffer,
+            texture.image,
+            width,
+            height
+        ) &&
+        transitionImageLayout(
+            texture.image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        );
+
+    vmaDestroyBuffer(context.allocator, staging_buffer, staging_allocation);
+
+    if (!success) {
+        vmaDestroyImage(context.allocator, texture.image, texture.allocation);
+        texture = {};
+        return false;
+    }
+
+    // Image view
+    VkImageViewCreateInfo view_info{};
+    view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    view_info.image = texture.image;
+    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+    view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    view_info.subresourceRange.baseMipLevel = 0;
+    view_info.subresourceRange.levelCount = 1;
+    view_info.subresourceRange.baseArrayLayer = 0;
+    view_info.subresourceRange.layerCount = 1;
+
+    if (vkCreateImageView(
+        context.device,
+        &view_info,
+        nullptr,
+        &texture.image_view
+    ) != VK_SUCCESS) {
+        vmaDestroyImage(context.allocator, texture.image, texture.allocation);
+        texture = {};
+        return false;
+    }
+
+    VkSamplerCreateInfo sampler_info{};
+    sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+
+    sampler_info.magFilter = VK_FILTER_LINEAR;
+    sampler_info.minFilter = VK_FILTER_LINEAR;
+
+    sampler_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sampler_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+
+    sampler_info.anisotropyEnable = VK_FALSE;
+    sampler_info.maxAnisotropy = 1.0f;
+
+    sampler_info.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+    sampler_info.unnormalizedCoordinates = VK_FALSE;
+
+    sampler_info.compareEnable = VK_FALSE;
+    sampler_info.compareOp = VK_COMPARE_OP_ALWAYS;
+
+    sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sampler_info.mipLodBias = 0.0f;
+    sampler_info.minLod = 0.0f;
+    sampler_info.maxLod = 0.0f;
+
+    if (vkCreateSampler(
+        context.device,
+        &sampler_info,
+        nullptr,
+        &texture.sampler
+    ) != VK_SUCCESS) {
+        vkDestroyImageView(context.device, texture.image_view, nullptr);
+        vmaDestroyImage(
+            context.allocator,
+            texture.image,
+            texture.allocation
+        );
+        texture = {};
+        return false;
+    }
+
+    return true;
+}
+
+void destroyTexture(Texture& texture) {
+    if (texture.sampler != VK_NULL_HANDLE) {
+        vkDestroySampler(context.device, texture.sampler, nullptr);
+    }
+
+    if (texture.image_view != VK_NULL_HANDLE) {
+        vkDestroyImageView(context.device, texture.image_view, nullptr);
+    }
+
+    if (texture.image != VK_NULL_HANDLE) {
+        vmaDestroyImage(
+            context.allocator,
+            texture.image,
+            texture.allocation
+        );
+    }
+
+    texture = {};
 }
 
 bool initialize(GLFWwindow* const window) {

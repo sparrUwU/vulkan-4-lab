@@ -41,6 +41,13 @@ struct MeshBuffers {
     uint32_t index_count = 0;
 };
 
+struct Texture {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    VkImageView image_view = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
+};
+
 extern Context context;
 
 bool initialize(GLFWwindow* const window);
@@ -60,5 +67,14 @@ bool createMeshBuffers(
 );
 
 void destroyMeshBuffers(MeshBuffers& mesh);
+
+bool createTexture(
+    const unsigned char* pixels,
+    uint32_t width,
+    uint32_t height,
+    Texture& texture
+);
+
+void destroyTexture(Texture& texture);
 
 } // namespace graphics::internal

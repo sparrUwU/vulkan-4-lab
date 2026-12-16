@@ -16,9 +16,12 @@ CylinderMesh createCylinder(
 
     const float halfHeight = height / 2.0f;
 
+    // Боковая поверхность цилиндра
     for (uint32_t i = 0; i <= segments; ++i) {
+        const float u = static_cast<float>(i) / segments;
+
         const float angle =
-            2.0f * std::numbers::pi_v<float> * i / segments;
+            2.0f * std::numbers::pi_v<float> * u;
 
         const float x = radius * std::cos(angle);
         const float z = radius * std::sin(angle);
@@ -31,12 +34,14 @@ CylinderMesh createCylinder(
 
         mesh.vertices.push_back({
             {x, -halfHeight, z},
-            normal
+            normal,
+            {u, 0.0f}
         });
 
         mesh.vertices.push_back({
             {x, halfHeight, z},
-            normal
+            normal,
+            {u, 1.0f}
         });
     }
 
@@ -53,6 +58,7 @@ CylinderMesh createCylinder(
         });
     }
 
+    // Нижнее основание
     const uint32_t bottomStart =
         static_cast<uint32_t>(mesh.vertices.size());
 
@@ -65,7 +71,9 @@ CylinderMesh createCylinder(
 
         mesh.vertices.push_back({
             {x, -halfHeight, z},
-            {0.0f, -1.0f, 0.0f}
+            {0.0f, -1.0f, 0.0f},
+            {0.5f + 0.5f * x / radius,
+             0.5f + 0.5f * z / radius}
         });
     }
 
@@ -74,9 +82,11 @@ CylinderMesh createCylinder(
 
     mesh.vertices.push_back({
         {0.0f, -halfHeight, 0.0f},
-        {0.0f, -1.0f, 0.0f}
+        {0.0f, -1.0f, 0.0f},
+        {0.5f, 0.5f}
     });
 
+    // Верхнее основание
     const uint32_t topStart =
         static_cast<uint32_t>(mesh.vertices.size());
 
@@ -89,7 +99,9 @@ CylinderMesh createCylinder(
 
         mesh.vertices.push_back({
             {x, halfHeight, z},
-            {0.0f, 1.0f, 0.0f}
+            {0.0f, 1.0f, 0.0f},
+            {0.5f + 0.5f * x / radius,
+             0.5f + 0.5f * z / radius}
         });
     }
 
@@ -98,7 +110,8 @@ CylinderMesh createCylinder(
 
     mesh.vertices.push_back({
         {0.0f, halfHeight, 0.0f},
-        {0.0f, 1.0f, 0.0f}
+        {0.0f, 1.0f, 0.0f},
+        {0.5f, 0.5f}
     });
 
     for (uint32_t i = 0; i < segments; ++i) {
@@ -114,7 +127,6 @@ CylinderMesh createCylinder(
             topStart + i + 1
         });
     }
-
 
     return mesh;
 }
